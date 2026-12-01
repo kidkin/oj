@@ -48,7 +48,7 @@ public class EduSchemaMigration implements ApplicationRunner {
             statement.execute("CREATE TABLE IF NOT EXISTS edu_schema_history (version VARCHAR(64) PRIMARY KEY, " +
                     "checksum CHAR(64) NOT NULL, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB");
         }
-        for (String version : new String[]{"V001__class_members", "V002__shared_courses", "V003__course_icons", "V004__display_order", "V005__weekly_release", "V006__judge_error_utf8mb4", "V007__course_chapters", "V008__learning_start", "V009__growth_account_types", "V010__growth_reviews_wallet", "V011__course_placement", "V012__content_review", "V013__builtin_review_rules", "V014__display_name","V015__rename_requests","V016__roster_names","V017__contest_papers","V018__contest_retakes","V019__paper_deferred_judging"}) apply(connection, version);
+        for (String version : new String[]{"V001__class_members", "V002__shared_courses", "V003__course_icons", "V004__display_order", "V005__weekly_release", "V006__judge_error_utf8mb4", "V007__course_chapters", "V008__learning_start", "V009__growth_account_types", "V010__growth_reviews_wallet", "V011__course_placement", "V012__content_review", "V013__builtin_review_rules", "V014__display_name","V015__rename_requests","V016__roster_names","V017__contest_papers","V018__contest_retakes","V019__paper_deferred_judging","V020__paper_export_only"}) apply(connection, version);
     }
 
     private void apply(Connection connection, String version) throws Exception {
@@ -102,6 +102,7 @@ public class EduSchemaMigration implements ApplicationRunner {
                 statement.executeQuery("SELECT uid,operation_id,units,created_at FROM edu_growth_wallet_debit LIMIT 0").close();
             }
             if ("V005__weekly_release".equals(version)) statement.executeQuery("SELECT training_id,published_at FROM edu_weekly_release LIMIT 0").close();
+            if ("V020__paper_export_only".equals(version)) statement.executeQuery("SELECT cid FROM edu_paper_export_only LIMIT 0").close();
             if ("V004__display_order".equals(version)) {
                 statement.executeQuery("SELECT class_id,display_id FROM edu_class_display LIMIT 0").close();
                 statement.executeQuery("SELECT course_id,display_id FROM edu_course_display LIMIT 0").close();

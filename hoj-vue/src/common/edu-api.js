@@ -5,6 +5,7 @@ const request = (method, path, data, params) => axios({method, url: '/api/edu' +
 
 export default {
   paper: (cid, suffix, method, data) => request(method, '/contest-paper/' + cid + suffix, data),
+  paperExport: cid => axios.get('/api/edu/contest-paper/' + cid + '/results/export', {responseType: 'blob'}),
   submissionSimilarity: params => request('get', '/review/submission-similarity', undefined, params),
   reviewQueue: params => request('get', '/review/queue', undefined, params),
   reviewDecision: (id, data) => request('post', `/review/${id}/decision`, data),

@@ -19,6 +19,7 @@ import java.util.*;
 
 @Service
 public class ContestPaperService {
+    private enum Mode { AUTO, DEFERRED, EXPORT_ONLY }
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final ContestEntityService contests;
@@ -74,6 +75,12 @@ public class ContestPaperService {
     public boolean deferred(long cid) {
         return count("SELECT EXISTS(SELECT 1 FROM edu_paper_deferred WHERE cid=?)",cid)>0;
     }
+    private Mode mode(long cid) {
+        return exportOnly(cid) ? Mode.EXPORT_ONLY : deferred(cid) ? Mode.DEFERRED : Mode.AUTO;
+    }
+    boolean exportOnly(long cid) {
+        return count("SELECT EXISTS(SELECT 1 FROM edu_paper_export_only WHERE cid=?)",cid)>0;
+    }
     public boolean deferredProblem(long pid) {
         return count("SELECT EXISTS(SELECT 1 FROM contest_problem cp JOIN edu_paper_deferred d ON d.cid=cp.cid WHERE cp.pid=?)",pid)>0;
     }
@@ -95,6 +102,7 @@ public class ContestPaperService {
         ObjectNode out=json.createObjectNode();
         out.put("minutes",p==null?0:(int)p.get("minutes"));
         out.set("questions",p==null?json.createArrayNode():parse((String)p.get("questions")));
+        out.put("mode",mode(cid).name());
         out.put("deferred",deferred(cid));
         out.put("canClearPreview",canClearPreview(cid));
         out.put("locked",count("SELECT EXISTS(SELECT 1 FROM edu_paper_attempt WHERE cid=?) OR EXISTS(SELECT 1 FROM edu_paper_retake WHERE cid=?)",cid,cid)>0);
@@ -144,13 +152,21 @@ public class ContestPaperService {
             }
             if(type.equals("choice")) for(JsonNode op:options) if(!op.isTextual() || op.asText().trim().isEmpty()) throw new EduException(400,"选项不可为空："+id);
         }
-        boolean compileOnly=data.path("deferred").asBoolean(false);
+        Mode mode;
+        try {
+            mode=Mode.valueOf(data.path("mode").asText(data.path("deferred").asBoolean(false) ? "DEFERRED" : "AUTO"));
+        } catch (IllegalArgumentException e) {
+            throw new EduException(400,"请选择有效的比赛类型");
+        }
+        boolean compileOnly=mode!=Mode.AUTO;
         if(compileOnly && count("SELECT EXISTS(SELECT 1 FROM contest_problem cp JOIN problem p ON p.id=cp.pid WHERE cp.cid=? AND (p.is_remote=1 OR p.type<>1))",cid)>0)
             throw new EduException(400,"仅编译赛制要求使用本地 OI 编程题");
         if(minutes==0 && qs.size()==0 && !compileOnly) db.update("DELETE FROM edu_contest_paper WHERE cid=?",cid);
         else db.update("INSERT INTO edu_contest_paper(cid,minutes,questions) VALUES(?,?,?) ON DUPLICATE KEY UPDATE minutes=VALUES(minutes),questions=VALUES(questions)",cid,minutes,qs.toString());
         if(compileOnly) db.update("INSERT IGNORE INTO edu_paper_deferred(cid) VALUES(?)",cid);
         else db.update("DELETE FROM edu_paper_deferred WHERE cid=?",cid);
+        if(mode==Mode.EXPORT_ONLY) db.update("INSERT IGNORE INTO edu_paper_export_only(cid) VALUES(?)",cid);
+        else db.update("DELETE FROM edu_paper_export_only WHERE cid=?",cid);
     }
     Map<String,Object> attempt(long cid,String uid,boolean lock) {
         List<Map<String,Object>> rows=db.queryForList("SELECT UNIX_TIMESTAMP(started_at)*1000 AS started,UNIX_TIMESTAMP(ends_at)*1000 AS deadline,submitted_at IS NOT NULL AS finished, answers,revision FROM edu_paper_attempt WHERE cid=? AND uid=?"+(lock?" FOR UPDATE":""),cid,uid);
@@ -211,8 +227,10 @@ public class ContestPaperService {
         Contest c=contest(cid); admission(c);
         int mins=(int)p.get("minutes");
         long t=now();
-        boolean deferred=deferred(cid);
+        Mode mode=mode(cid);
+        boolean deferred=mode!=Mode.AUTO;
         out.put("deferred",deferred);
+        out.put("exportOnly",mode==Mode.EXPORT_ONLY);
         out.put("now",t).put("minutes",mins).put("open",c.getStartTime().getTime()).put("lastStart",cutoff(c,mins));
         String uid=actor().getUid();
         Map<String,Object> a=attempt(cid,uid,false);
@@ -225,7 +243,9 @@ public class ContestPaperService {
         long started=number(a.get("started"));
         boolean finished=closed(a,t);
         out.put("closed",finished);
-        if(deferred) {
+        if(mode==Mode.EXPORT_ONLY) {
+            out.set("programs",json.valueToTree(deferredPrograms(cid,uid,started,false)));
+        } else if(deferred) {
             Map<String,Object> grade=deferredGrade(cid,uid,started);
             boolean published="PUBLISHED".equals(grade.get("status"));
             out.put("published",published);
@@ -282,7 +302,9 @@ public class ContestPaperService {
         if(now()>=cutoff(c,(int)p.get("minutes"))) throw new EduException(409,"最晚开考时间已过，无法重新开考");
         Map<String,Object> a=attempt(cid,uid,true);
         if(a==null || number(a.get("started"))!=started) throw new EduException(409,"该学生的答卷已变更，请刷新列表");
-        int oldProgramScore=deferred(cid)?(int)number(deferredGrade(cid,uid,started).get("score")):programScore(cid,uid);
+        Mode mode=mode(cid);
+        int oldProgramScore=mode==Mode.EXPORT_ONLY ? 0 : mode==Mode.DEFERRED
+                ? (int)number(deferredGrade(cid,uid,started).get("score")) : programScore(cid,uid);
         // Keep judges and their source code for staff. Detach only these submissions from the official contest scores.
         db.update("INSERT INTO edu_paper_retake(cid,uid,reset_by,started_at,ends_at,submitted_at,answers,revision,program_score) " +
                 "SELECT cid,uid,?,started_at,ends_at,submitted_at,answers,revision,? " +
@@ -300,10 +322,11 @@ public class ContestPaperService {
         JsonNode qs=parse((String)p.get("questions"));
         List<Map<String,Object>> rows=db.queryForList("SELECT a.uid,u.username,UNIX_TIMESTAMP(a.started_at)*1000 AS started,UNIX_TIMESTAMP(a.ends_at)*1000 AS deadline,UNIX_TIMESTAMP(a.submitted_at)*1000 AS submitted,a.answers FROM edu_paper_attempt a JOIN user_info u ON u.uuid=a.uid WHERE a.cid=? ORDER BY a.started_at",cid);
         Map<String,Map<String,Object>> students=new LinkedHashMap<>();
-        boolean deferred=deferred(cid);
+        Mode mode=mode(cid);
         for(Map<String,Object> r:rows) {
             String uid=(String)r.get("uid");
-            if(deferred) {
+            if(mode==Mode.EXPORT_ONLY) formatResult(r,qs,0);
+            else if(mode==Mode.DEFERRED) {
                 Map<String,Object> grade=deferredGrade(cid,uid,number(r.get("started")));
                 formatResult(r,qs,(int)number(grade.get("score")));
                 r.put("gradeStatus",grade.get("status"));
@@ -322,13 +345,61 @@ public class ContestPaperService {
                 pending.put("username",r.get("username"));
                 students.put(uid,pending);
             }
-            formatResult(r,qs,(int)number(r.get("programScore")));
+            formatResult(r,qs,mode==Mode.EXPORT_ONLY ? 0 : (int)number(r.get("programScore")));
             past.computeIfAbsent(uid,k->new ArrayList<>()).add(r);
         }
         for(Map.Entry<String,Map<String,Object>> student:students.entrySet()) {
             student.getValue().put("history",past.getOrDefault(student.getKey(),Collections.emptyList()));
         }
         return new ArrayList<>(students.values());
+    }
+    @Transactional(readOnly=true)
+    public List<List<Object>> exportResults(long cid) {
+        requireManager(contest(cid));
+        Map<String,Object> paper=config(cid);
+        if(paper==null) return Collections.emptyList();
+        JsonNode questions=parse((String)paper.get("questions"));
+        Mode mode=mode(cid);
+        List<Map<String,Object>> attempts=db.queryForList(
+                "SELECT a.uid,u.username,u.realname,u.school,a.answers,UNIX_TIMESTAMP(a.started_at)*1000 AS started " +
+                "FROM edu_paper_attempt a JOIN user_info u ON u.uuid=a.uid WHERE a.cid=? " +
+                "AND (a.submitted_at IS NOT NULL OR a.ends_at<=NOW(3)) ORDER BY a.started_at,a.uid",cid);
+        List<List<Object>> rows=new ArrayList<>();
+        for(Map<String,Object> attempt:attempts) {
+            JsonNode answers=parse((String)attempt.get("answers"));
+            String uid=(String)attempt.get("uid");
+            String name=infoValue(questions,answers,"name","姓名","名字","真实姓名");
+            if(name.isEmpty()) name=Objects.toString(attempt.get("realname"),"").trim();
+            if(name.isEmpty()) name=(String)attempt.get("username");
+            String school=infoValue(questions,answers,"school","学校","就读学校","学校名称");
+            if(school.isEmpty()) school=Objects.toString(attempt.get("school"),"");
+            String className=infoValue(questions,answers,"class","班级","所在班级");
+            String phone=infoValue(questions,answers,"contact","电话号码","手机号","手机号码","联系方式","联系电话","电话");
+            int written=writtenScore(questions,answers);
+            Integer score=written;
+            if(mode==Mode.AUTO) score=written+programScore(cid,uid);
+            if(mode==Mode.DEFERRED) {
+                Map<String,Object> grade=deferredGrade(cid,uid,number(attempt.get("started")));
+                String status=(String)grade.get("status");
+                score="GRADED".equals(status) || "PUBLISHED".equals(status) ? written+(int)number(grade.get("score")) : null;
+            }
+            rows.add(Arrays.asList(name,school,className,phone,score));
+        }
+        return rows;
+    }
+    private String infoValue(JsonNode questions,JsonNode answers,String id,String... labels) {
+        String result="";
+        for(JsonNode question:questions) {
+            if(!"info".equals(question.path("type").asText())) continue;
+            String key=question.path("id").asText();
+            String value=answers.path(key).asText("").trim();
+            if(value.isEmpty()) continue;
+            if(key.equalsIgnoreCase(id)) return value;
+            String label=question.path("label").asText().trim();
+            for(String prefix:labels) if(result.isEmpty() && (label.equals(prefix) ||
+                    label.startsWith(prefix+"（") || label.startsWith(prefix+"(") || label.startsWith(prefix+"："))) result=value;
+        }
+        return result;
     }
     private void formatResult(Map<String,Object> row,JsonNode questions,int programScore) {
         JsonNode answers=parse((String)row.remove("answers"));

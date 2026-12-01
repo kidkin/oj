@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS edu_paper_export_only (
+    cid BIGINT NOT NULL PRIMARY KEY
+) ENGINE=InnoDB;

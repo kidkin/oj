@@ -12,9 +12,15 @@
         <el-input-number v-model="minutes" :min="1" :max="10080" :disabled="locked"/>
         最晚开考时间为比赛结束时间减去个人时长。
       </p>
-      <p>
-        <el-checkbox v-model="deferred" :disabled="locked">答题期间仅检查编译，教师评测后手动公布成绩</el-checkbox>
-      </p>
+      <label class="paper-tools">
+        比赛类型
+        <el-select v-model="mode" :disabled="locked" aria-label="比赛类型">
+          <el-option label="常规评测" value="AUTO"/>
+          <el-option label="仅编译，赛后人工发起评测" value="DEFERRED"/>
+          <el-option label="不评测，仅导出成绩" value="EXPORT_ONLY"/>
+        </el-select>
+      </label>
+      <p v-if="mode==='EXPORT_ONLY'" class="muted">编程题只检查编译。成绩表统计单选题和计分填空题。</p>
       <div class="paper-tools" v-if="!locked">
         <el-button size="small" @click="add('choice')">添加单选题</el-button>
         <el-button size="small" @click="add('blank')">添加填空题</el-button>
@@ -52,7 +58,8 @@
       </details>
       <el-button v-if="!locked" type="primary" :disabled="!ready || saving" :loading="saving" @click="save">保存试卷与计时</el-button>
     </fieldset>
-    <el-button @click="results">查看答卷与成绩</el-button>
+    <el-button :disabled="!ready" @click="results">查看答卷与成绩</el-button>
+    <el-button type="primary" icon="el-icon-download" :disabled="!ready" :loading="exporting" @click="exportResults">导出成绩表</el-button>
     <el-dialog title="答卷与成绩" :visible.sync="show" append-to-body width="min(960px, 96vw)">
       <div v-if="deferred" class="paper-tools">
         <el-button :disabled="working || !gradeRows.length" @click="batch('grade', gradeRows)">评测已交卷学生</el-button>
@@ -73,7 +80,7 @@
         <el-table-column prop="username" label="账号" min-width="120"/>
         <el-table-column label="状态" min-width="110"><template slot-scope="{row}">{{ status(row) }}</template></el-table-column>
         <el-table-column prop="writtenScore" label="客观题"/>
-        <el-table-column prop="programScore" label="编程题"/>
+        <el-table-column v-if="savedMode!=='EXPORT_ONLY'" prop="programScore" label="编程题"/>
         <el-table-column label="总分"><template slot-scope="{row}">{{ row.started ? row.writtenScore+row.programScore : '—' }}</template></el-table-column>
         <el-table-column v-if="deferred" label="评测" min-width="95">
           <template slot-scope="{row}">{{ gradeLabels[row.gradeStatus] || '—' }}</template>
@@ -97,10 +104,11 @@ const gradeLabels = {WAITING:'待评测', RUNNING:'评测中', ERROR:'评测失�
 export default {
   props: {cid: {required: true}},
   data() {
-    return {types, gradeLabels, deferred: false, working: false, canClearPreview: false, personal: false, minutes: 120, questions: [], ready: false, locked: false, saving: false,
+    return {types, gradeLabels, mode: 'AUTO', savedMode: 'AUTO', working: false, canClearPreview: false, personal: false, minutes: 120, questions: [], ready: false, locked: false, saving: false, exporting: false,
       opened: '', nextId: 0, show: false, rows: [], search: '', resetting: ''}
   },
   computed: {
+    deferred() { return this.savedMode === 'DEFERRED' },
     gradeRows() { return this.rows.filter(this.gradeable) },
     publishRows() { return this.rows.filter(row => row.gradeStatus === 'GRADED') },
     filtered() {
@@ -120,7 +128,8 @@ export default {
         this.minutes = settings.minutes || 120
         this.questions = this.editable(settings.questions)
         this.locked = settings.locked
-        this.deferred = Boolean(settings.deferred)
+        this.mode = settings.mode
+        this.savedMode = this.mode
         this.canClearPreview = Boolean(settings.canClearPreview)
         this.ready = true
       } catch (e) { /* Request layer displays the server error. */ }
@@ -194,7 +203,8 @@ export default {
       }
       this.saving = true
       try {
-        await edu.paper(this.cid, '/settings', 'put', {minutes: this.personal ? this.minutes : 0, questions, deferred:this.deferred})
+        await edu.paper(this.cid, '/settings', 'put', {minutes: this.personal ? this.minutes : 0, questions, mode: this.mode})
+        this.savedMode = this.mode
         this.$message.success('试卷已保存')
       } catch (e) { /* Request layer displays the server error. */ }
       finally { this.saving = false }
@@ -235,6 +245,28 @@ export default {
         this.rows = await edu.paper(this.cid, '/results', 'get')
         this.show = true
       } catch (e) { /* Request layer displays the server error. */ }
+    },
+    async exportResults() {
+      const cid = this.cid
+      this.exporting = true
+      try {
+        const {data, headers, status} = await edu.paperExport(cid)
+        if (status !== 200 || !String(headers['content-type']).includes('spreadsheetml.sheet')) {
+          const error = await data.text().then(JSON.parse).catch(() => ({}))
+          this.$message.error(error.msg || '暂时无法下载成绩表')
+          return
+        }
+        const url = URL.createObjectURL(data)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = '比赛成绩-' + cid + '.xlsx'
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+      } catch (e) {
+        this.$message.error('暂时无法下载成绩表')
+      } finally { this.exporting = false }
     },
     status(row) {
       if (!row.started) return '等待重考'

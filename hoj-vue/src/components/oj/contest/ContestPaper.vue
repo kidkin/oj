@@ -13,7 +13,8 @@
       <p class="deadline">个人截止时间 {{ stamp(paper.attempt.deadline) }}</p>
       <div v-if="programs.length" class="program-banner">
         <div><strong>程序设计题 · {{ programs.length }} 道</strong>
-          <p>{{ paper.deferred ? '考中可反复提交，系统只检查编译。成绩由老师统一公布。' : '请进入每道程序题页面提交代码。' }}</p>
+          <p v-if="paper.exportOnly">考中可反复提交，系统只检查编译。</p>
+          <p v-else>{{ paper.deferred ? '考中可反复提交，系统只检查编译。成绩由老师统一公布。' : '请进入每道程序题页面提交代码。' }}</p>
         </div>
         <el-button size="small" type="primary" plain @click="jump('program-'+programs[0].id)">前往程序设计题</el-button>
       </div>
@@ -68,11 +69,12 @@
             <el-button :disabled="busy || busyFinal" @click="saveNow">保存草稿</el-button>
           </div>
           <el-button v-if="conflict" @click="load()">重新读取试卷</el-button>
-          <div v-if="paper.closed && paper.deferred && !paper.published" class="paper-result">
+          <div v-if="paper.closed && paper.exportOnly" class="paper-result">已收卷。</div>
+          <div v-else-if="paper.closed && paper.deferred && !paper.published" class="paper-result">
             已收卷，成绩将在教师公布后显示。
             <el-button size="small" :loading="busy" @click="load()">查询公布状态</el-button>
           </div>
-          <div v-if="paper.closed && (!paper.deferred || paper.published)" class="paper-result">
+          <div v-else-if="paper.closed && (!paper.deferred || paper.published)" class="paper-result">
             客观题 {{ paper.writtenScore }} 分 · 编程题 {{ paper.programScore }} 分 · 合计 {{ paper.writtenScore+paper.programScore }} 分
             <el-button v-if="programs.length" size="small" :loading="busy" @click="load()">刷新评测结果</el-button>
           </div>

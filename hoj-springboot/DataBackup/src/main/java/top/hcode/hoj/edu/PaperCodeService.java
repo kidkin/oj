@@ -105,6 +105,7 @@ public class PaperCodeService {
                 cid,uid,started);
     }
     private void requireClosed(long cid,String uid,long started) {
+        if(papers.exportOnly(cid)) throw new EduException(409,"本场仅导出成绩，不开放评测或公布");
         Map<String,Object> attempt=papers.attempt(cid,uid,true);
         if(!papers.deferred(cid) || attempt==null || ((Number)attempt.get("started")).longValue()!=started)
             throw new EduException(409,"答卷已变更，请刷新列表");
@@ -162,7 +163,9 @@ public class PaperCodeService {
     private Map<String,Object> next(String stage) {
         List<Map<String,Object>> rows=db.queryForList("SELECT s.id,s.uid,s.pid,s.language,s.code FROM edu_paper_code s "+
                 "JOIN edu_paper_attempt a ON a.cid=s.cid AND a.uid=s.uid AND UNIX_TIMESTAMP(a.started_at)*1000=s.attempt_key "+
-                "WHERE s."+stage+"='QUEUED' AND (s.lease_until IS NULL OR s.lease_until<NOW(3)) ORDER BY s.id LIMIT 1");
+                "WHERE s."+stage+"='QUEUED' AND (s.lease_until IS NULL OR s.lease_until<NOW(3)) "+
+                ("grade_state".equals(stage) ? "AND NOT EXISTS (SELECT 1 FROM edu_paper_export_only e WHERE e.cid=s.cid) " : "")+
+                "ORDER BY s.id LIMIT 1");
         return rows.isEmpty()?null:rows.get(0);
     }
 }

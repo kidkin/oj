@@ -1,9 +1,20 @@
 package top.hcode.hoj.edu;
 
+import com.alibaba.excel.EasyExcel;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.shiro.authz.annotation.RequiresAuthentication;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import top.hcode.hoj.common.result.CommonResult;
+
+import java.io.ByteArrayOutputStream;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.stream.Collectors;
 
 @RestController
 @RequiresAuthentication
@@ -52,4 +63,16 @@ public class ContestPaperController {
         return CommonResult.successResponse();
     }
     @GetMapping("/results") public CommonResult<?> results(@PathVariable long cid) {return CommonResult.successResponse(service.results(cid));}
+    @GetMapping("/results/export")
+    public ResponseEntity<byte[]> export(@PathVariable long cid) {
+        List<List<Object>> rows=service.exportResults(cid);
+        List<List<String>> headers=Arrays.asList("姓名","学校","班级","电话号码","分数")
+                .stream().map(Collections::singletonList).collect(Collectors.toList());
+        ByteArrayOutputStream workbook=new ByteArrayOutputStream();
+        EasyExcel.write(workbook).head(headers).sheet("比赛成绩").doWrite(rows);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\"contest-"+cid+"-results.xlsx\"")
+                .cacheControl(CacheControl.noStore()).body(workbook.toByteArray());
+    }
 }
